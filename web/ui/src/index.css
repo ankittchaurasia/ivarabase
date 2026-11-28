@@ -89,6 +89,9 @@
       outline-none transition focus:border-primary/70 focus:ring-[3px] focus:ring-primary/15 disabled:opacity-60;
   }
   @media (max-width: 640px) { .field-input { font-size: 16px; } } /* no iOS zoom */
+  /* textarea that grows with its content (native; browsers without
+     field-sizing fall back to the rows attribute) */
+  .field-autosize { field-sizing: content; resize: vertical; }
 }
 
 /* CodeMirror: colors come from the palette so it matches both themes */

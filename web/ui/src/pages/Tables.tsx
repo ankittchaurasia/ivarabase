@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Filter, KeyRound, Link2, Plus, RefreshCw, Search, Table2, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Filter, KeyRound, Link2, Maximize2, Minimize2, Plus, RefreshCw, Search, Table2, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -360,10 +360,16 @@ function RowSheet({ slug, schema, table, cols, row, onClose }: { slug: string; s
       }),
     );
   const [vals, setVals] = useState<Record<string, { text: string; isNull: boolean; orig: unknown }>>(init);
+  // text columns shown at full height instead of capped at ~5 lines
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const hasPk = cols.some((c) => c.primary_key);
   const key = () => Object.fromEntries(cols.flatMap((c, i) => (c.primary_key && row ? [[c.name, row[i]]] : [])));
   const isJson = (c: Column) => /json/.test(c.type);
+  // long-text columns get a textarea instead of a one-line input
+  const isText = (c: Column) => /^(text|character varying|varchar|character|char|bpchar|citext|xml)\b/i.test(c.type);
+  // fallback height where field-sizing isn't supported: as many lines as the value, 1-5
+  const fallbackRows = (s: string) => Math.min(5, Math.max(1, s.split("\n").length, Math.ceil(s.length / 70)));
 
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -446,6 +452,16 @@ function RowSheet({ slug, schema, table, cols, row, onClose }: { slug: string; s
                   <span className="font-mono text-[12.5px] font-semibold">{c.name}</span>
                   {c.primary_key && <KeyRound className="h-3 w-3 text-warning" />}
                   <code className="text-[11px] text-muted-foreground">{c.type}</code>
+                  {isText(c) && !f.isNull && f.text.length > 300 && (
+                    <button
+                      type="button"
+                      onClick={() => setExpanded((s) => ({ ...s, [c.name]: !s[c.name] }))}
+                      className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    >
+                      {expanded[c.name] ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+                      {expanded[c.name] ? "Collapse" : "Expand"}
+                    </button>
+                  )}
                   {c.nullable && (
                     <span className="ml-auto">
                       <Checkbox label={<span className="text-[12px] text-muted-foreground">NULL</span>} checked={f.isNull} onChange={(e) => set({ isNull: e.target.checked })} />
@@ -454,6 +470,19 @@ function RowSheet({ slug, schema, table, cols, row, onClose }: { slug: string; s
                 </div>
                 {isJson(c) ? (
                   <Textarea rows={4} disabled={f.isNull} value={f.text} onChange={(e) => set({ text: e.target.value })} />
+                ) : isText(c) ? (
+                  // grows from one line up to ~5 lines, then scrolls; Expand shows it all
+                  <Textarea
+                    rows={expanded[c.name] ? undefined : fallbackRows(f.text)}
+                    disabled={f.isNull}
+                    value={f.text}
+                    placeholder={c.default ? `default: ${c.default}` : c.nullable ? "NULL" : ""}
+                    onChange={(e) => set({ text: e.target.value })}
+                    className={cn(
+                      "field-autosize !min-h-[34px] font-sans text-[13.5px] leading-relaxed",
+                      expanded[c.name] ? "max-h-[70vh]" : "max-h-[calc(5lh+16px)]",
+                    )}
+                  />
                 ) : (
                   <Input
                     disabled={f.isNull}
