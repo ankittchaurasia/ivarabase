@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,36 @@ func sqlIsDestructive(q string) bool {
 	return false
 }
 
+// sqlStatements splits q into its non-empty statements (comments removed,
+// whitespace collapsed, lower case). A naive split on ";", good enough to
+// classify statements, not to run them.
+func sqlStatements(q string) []string {
+	var out []string
+	for _, stmt := range strings.Split(stripSQLComments(q), ";") {
+		if s := strings.Join(strings.Fields(strings.ToLower(stmt)), " "); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// noTxStatement reports whether s is a statement Postgres refuses to run
+// inside a transaction block (SQLSTATE 25001).
+func noTxStatement(s string) bool {
+	s = strings.TrimPrefix(s, "create unique ")
+	switch {
+	case s == "vacuum", strings.HasPrefix(s, "vacuum "), strings.HasPrefix(s, "vacuum("):
+		return true
+	case strings.HasPrefix(s, "create index concurrently"), strings.HasPrefix(s, "index concurrently"),
+		strings.HasPrefix(s, "drop index concurrently"):
+		return true
+	case strings.HasPrefix(s, "reindex ") && (strings.Contains(s, " concurrently") || strings.Contains(s, "(concurrently")),
+		strings.HasPrefix(s, "reindex schema"), strings.HasPrefix(s, "reindex database"), strings.HasPrefix(s, "reindex system"):
+		return true
+	}
+	return false
+}
+
 func stripSQLComments(q string) string {
 	var b strings.Builder
 	for _, line := range strings.Split(q, "\n") {
@@ -51,7 +82,7 @@ func registerDBOps(r *Registry) {
 
 	r.add(&Op{Name: "db.query", Tag: "database", Method: "POST", Path: "/api/v1/projects/{project}/sql", Level: LevelRead,
 		Summary:     "Run SQL as the project role (read-only by default)",
-		Description: "read_only=true runs in a READ ONLY transaction and only needs a read token. read_only=false needs write; statements that DROP, TRUNCATE or DELETE without WHERE also need confirm=true. Returns the last result set, capped by limit.",
+		Description: "read_only=true runs in a READ ONLY transaction and only needs a read token. read_only=false needs write; statements that DROP, TRUNCATE or DELETE without WHERE also need confirm=true. Returns the last result set, capped by limit. VACUUM, CREATE/DROP INDEX CONCURRENTLY and REINDEX ... CONCURRENTLY (or SCHEMA/DATABASE) run outside a transaction, so they need read_only=false and must be the only statement.",
 		DestructiveIf: func(a Args) bool {
 			return !a.Bool("read_only", true) && sqlIsDestructive(a.Str("sql"))
 		},
@@ -352,6 +383,20 @@ func (a *App) runSQL(ctx context.Context, project, q string, readOnly bool, limi
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout+2)*time.Second)
 	defer cancel()
+
+	// VACUUM, CREATE INDEX CONCURRENTLY and the like can't run inside a
+	// transaction block, so a single one of them runs on its own connection.
+	stmts := sqlStatements(q)
+	if slices.ContainsFunc(stmts, noTxStatement) {
+		if readOnly {
+			return nil, errBad("read_only", "VACUUM, CONCURRENTLY and REINDEX SCHEMA/DATABASE change the database; they can't run read-only", "run it with read_only=false")
+		}
+		if len(stmts) > 1 {
+			return nil, errBad("needs_own_statement", "VACUUM, CONCURRENTLY and REINDEX SCHEMA/DATABASE can't run inside a transaction, so they can't be combined with other statements", "run that statement on its own")
+		}
+		return a.runSQLNoTx(ctx, db, q, timeout)
+	}
+
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: readOnly})
 	if err != nil {
 		return nil, sqlError(err)
@@ -392,6 +437,26 @@ func (a *App) runSQL(ctx context.Context, project, q string, readOnly bool, limi
 		last.Command = "ok"
 	}
 	return last, nil
+}
+
+// runSQLNoTx runs one statement outside a transaction, on a connection of its
+// own so the session-level timeout can be set and reset around it.
+func (a *App) runSQLNoTx(ctx context.Context, db *sql.DB, q string, timeout int) (*queryResult, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, sqlError(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf(`SET statement_timeout = '%ds'`, timeout)); err != nil {
+		return nil, sqlError(err)
+	}
+	// the connection goes back to the pool: don't leave the timeout on it
+	defer conn.ExecContext(context.Background(), `RESET statement_timeout`)
+	start := time.Now()
+	if _, err := conn.ExecContext(ctx, q); err != nil {
+		return nil, sqlError(err)
+	}
+	return &queryResult{Rows: [][]any{}, Columns: []map[string]string{}, Command: "ok", Ms: time.Since(start).Milliseconds()}, nil
 }
 
 func collect(rows *sql.Rows, limit int) (*queryResult, error) {
