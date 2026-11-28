@@ -17,18 +17,66 @@ interface TableInfo {
 }
 const keyOf = (t: TableInfo) => (t.schema === "public" ? t.name : `${t.schema}.${t.name}`);
 
+// Schemas IvaraBase manages (Supabase-compatible auth, storage, realtime...).
+// They sit below the project's own schemas and start collapsed.
+const SYSTEM_SCHEMAS = new Set(["auth", "storage", "realtime", "extensions", "graphql", "graphql_public", "vault", "net", "cron", "pgsodium"]);
+const isSystem = (schema: string) => SYSTEM_SCHEMAS.has(schema) || schema.startsWith("_") || schema.startsWith("supabase_");
+
+const COLLAPSE_KEY = "ivara.tables.collapsed";
+function loadCollapsed(): Record<string, boolean> {
+  try {
+    return JSON.parse(localStorage.getItem(COLLAPSE_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+
+interface SchemaGroup {
+  schema: string;
+  system: boolean;
+  tables: TableInfo[];
+}
+
+function groupBySchema(list: TableInfo[]): SchemaGroup[] {
+  const by = new Map<string, TableInfo[]>();
+  for (const t of list) by.set(t.schema, [...(by.get(t.schema) ?? []), t]);
+  return [...by.entries()]
+    .map(([schema, tables]) => ({ schema, system: isSystem(schema), tables }))
+    .sort((a, b) => Number(a.system) - Number(b.system) || Number(b.schema === "public") - Number(a.schema === "public") || a.schema.localeCompare(b.schema));
+}
+
 export function Tables() {
   const { slug = "", table } = useParams();
   const nav = useNavigate();
   const tables = useOp<TableInfo[]>("db.tables", { project: slug });
   const [q, setQ] = useState("");
+  // schema -> collapsed; unset means the default (system schemas collapsed)
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsed);
+
+  const groups = useMemo(() => groupBySchema(tables.data ?? []), [tables.data]);
 
   useEffect(() => {
-    // open the first table by default on wide screens
-    if (!table && tables.data?.length && window.innerWidth >= 1024) nav(`/p/${slug}/tables/${encodeURIComponent(keyOf(tables.data[0]))}`, { replace: true });
-  }, [table, tables.data, slug, nav]);
+    // open the first of the project's own tables by default on wide screens
+    const first = groups.find((g) => !g.system)?.tables[0] ?? groups[0]?.tables[0];
+    if (!table && first && window.innerWidth >= 1024) nav(`/p/${slug}/tables/${encodeURIComponent(keyOf(first))}`, { replace: true });
+  }, [table, groups, slug, nav]);
 
-  const filtered = (tables.data ?? []).filter((t) => keyOf(t).toLowerCase().includes(q.toLowerCase()));
+  const needle = q.trim().toLowerCase();
+  const openSchema = table?.includes(".") ? table.split(".", 1)[0] : "public";
+  const isCollapsed = (g: SchemaGroup) => !needle && g.schema !== openSchema && (collapsed[g.schema] ?? g.system);
+  const toggle = (g: SchemaGroup) => {
+    const next = { ...collapsed, [g.schema]: !isCollapsed(g) };
+    setCollapsed(next);
+    try {
+      localStorage.setItem(COLLAPSE_KEY, JSON.stringify(next));
+    } catch {
+      /* private mode: the choice just isn't remembered */
+    }
+  };
+  const visible = groups
+    .map((g) => ({ ...g, tables: g.tables.filter((t) => keyOf(t).toLowerCase().includes(needle)) }))
+    .filter((g) => g.tables.length);
+  const showHeaders = groups.length > 1;
 
   return (
     <>
@@ -54,21 +102,47 @@ export function Tables() {
             {tables.isLoading && <Loading />}
             <ErrorBox error={tables.error} />
             {tables.data && !tables.data.length && <p className="px-3 py-6 text-center text-[12.5px] text-muted-foreground">No tables yet.</p>}
-            {filtered.map((t) => {
-              const k = keyOf(t);
+            {tables.data && needle && !visible.length && <p className="px-3 py-6 text-center text-[12.5px] text-muted-foreground">No tables match.</p>}
+            {visible.map((g, i) => {
+              const shut = showHeaders && isCollapsed(g);
               return (
-                <Link
-                  key={k}
-                  to={`/p/${slug}/tables/${encodeURIComponent(k)}`}
-                  className={cn(
-                    "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] transition-colors",
-                    k === table ? "bg-primary/10 font-semibold text-primary" : "text-foreground/80 hover:bg-accent/60",
+                <div key={g.schema} className={cn(showHeaders && i > 0 && "mt-1")}>
+                  {showHeaders && (
+                    <button
+                      type="button"
+                      onClick={() => toggle(g)}
+                      aria-expanded={!shut}
+                      className={cn(
+                        "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] font-semibold uppercase tracking-wide transition-colors hover:bg-accent/60",
+                        g.system ? "text-muted-foreground" : "text-foreground/70",
+                      )}
+                    >
+                      <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 transition-transform", !shut && "rotate-90")} />
+                      <span className="min-w-0 flex-1 truncate font-mono normal-case tracking-normal">{g.schema}</span>
+                      {g.system && <span className="text-[10px] font-medium normal-case tracking-normal opacity-70">system</span>}
+                      <span className="font-mono text-[10.5px] font-normal">{g.tables.length}</span>
+                    </button>
                   )}
-                >
-                  <Table2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                  <span className="min-w-0 flex-1 truncate">{k}</span>
-                  <span className="font-mono text-[10.5px] text-muted-foreground">{t.kind === "table" ? t.rows_estimate : t.kind.replace("_", " ")}</span>
-                </Link>
+                  {!shut &&
+                    g.tables.map((t) => {
+                      const k = keyOf(t);
+                      return (
+                        <Link
+                          key={k}
+                          to={`/p/${slug}/tables/${encodeURIComponent(k)}`}
+                          className={cn(
+                            "flex items-center gap-2 rounded-md py-1.5 pr-2.5 text-[13px] transition-colors",
+                            showHeaders ? "pl-6" : "pl-2.5",
+                            k === table ? "bg-primary/10 font-semibold text-primary" : "text-foreground/80 hover:bg-accent/60",
+                          )}
+                        >
+                          <Table2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                          <span className="min-w-0 flex-1 truncate">{showHeaders ? t.name : k}</span>
+                          <span className="font-mono text-[10.5px] text-muted-foreground">{t.kind === "table" ? t.rows_estimate : t.kind.replace("_", " ")}</span>
+                        </Link>
+                      );
+                    })}
+                </div>
               );
             })}
           </div>
