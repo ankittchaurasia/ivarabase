@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.2.4 - 2026-12-14
+
+### Added
+- The SQL editor and `db.query` can run `VACUUM`, `CREATE`/`DROP INDEX CONCURRENTLY` and `REINDEX ... CONCURRENTLY` (or `SCHEMA`/`DATABASE`). Postgres refuses these inside a transaction, so each runs on its own: with `read_only=false` and as the only statement.
+
+### Changed
+- **Table editor:** tables are grouped by schema. Your own schemas come first; `auth`, `storage`, `realtime` and other system schemas start collapsed. Search looks inside collapsed groups, and the editor opens your first table instead of an `auth` one.
+- **Row editor:** text columns use a multi-line field that grows to about five lines, with an Expand button for long values.
+
+### Fixed
+- The Storage page refreshes its file and bucket lists every 10 seconds. Files uploaded by an app used to stay invisible in an open page until a manual refresh.
+
 ## 0.2.3 - 2026-11-27
 
 ### Changed
