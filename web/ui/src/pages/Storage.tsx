@@ -76,7 +76,8 @@ function uploadFile(slug: string, bucket: string, path: string, file: File, onPr
 export function Storage() {
   const { slug = "" } = useParams();
   const [params, setParams] = useSearchParams();
-  const buckets = useOp<BucketRow[]>("storage.buckets_list", { project: slug });
+  // files mostly arrive from the app, not this page, so keep both lists current
+  const buckets = useOp<BucketRow[]>("storage.buckets_list", { project: slug }, { refetchInterval: 10_000 });
   const bucket = params.get("bucket") ?? buckets.data?.[0]?.id ?? "";
   const prefix = params.get("prefix") ?? "";
   const [creating, setCreating] = useState(false);
@@ -219,7 +220,7 @@ function Browser({ slug, bucket, prefix, go }: { slug: string; bucket: BucketRow
   const qc = useQueryClient();
   const run = useRunner();
   const [search, setSearch] = useState("");
-  const list = useOp<Entry[]>("storage.objects_list", { project: slug, bucket: bucket.id, prefix, search: search || undefined, limit: 1000 }, { placeholderData: (p) => p });
+  const list = useOp<Entry[]>("storage.objects_list", { project: slug, bucket: bucket.id, prefix, search: search || undefined, limit: 1000 }, { placeholderData: (p) => p, refetchInterval: 10_000 });
   const [uploads, setUploads] = useState<{ name: string; progress: number; error?: string }[]>([]);
   const [drag, setDrag] = useState(false);
   const [open, setOpen] = useState<Entry | null>(null);
